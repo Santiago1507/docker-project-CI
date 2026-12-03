@@ -1,0 +1,151 @@
+version: 2.1
+
+# Pipeline de integración continua para el proyecto WordPress + MySQL.
+# Se ejecuta en cada push y en cada pull request. En la rama main, después
+# de que las pruebas pasan, publica las dos imágenes en GitHub Container Registry.
+
+executors:
+  maquina-ubuntu:
+    machine:
+      image: ubuntu-2204:current
+    resource_class: medium
+
+jobs:
+  build-and-test:
+    executor: maquina-ubuntu
+    environment:
+      MYSQL_DATABASE: wordpress
+      MYSQL_USER: wp_user
+      MYSQL_PASSWORD: ci_password
+      MYSQL_ROOT_PASSWORD: ci_root_password
+      WORDPRESS_PORT: "8080"
+    steps:
+      - checkout
+
+      - run:
+          name: Verificar Docker y Docker Compose
+          command: |
+            docker --version
+            docker compose version
+
+      - run:
+          name: Validar el archivo Compose
+          command: docker compose config
+
+      - run:
+          name: Construir las dos imágenes
+          command: docker compose build
+          no_output_timeout: 20m
+
+      - run:
+          name: Levantar los servicios
+          command: docker compose up -d
+
+      - run:
+          name: Esperar WordPress e instalar el sitio
+          command: |
+            listo=0
+            for i in $(seq 1 30); do
+              if curl -fsS http://localhost:8080/ > /dev/null 2>&1; then
+                listo=1
+                break
+              fi
+              sleep 5
+            done
+            if [ "$listo" -ne 1 ]; then
+              echo "WordPress no respondió a tiempo."
+              docker compose logs --tail=120
+              exit 1
+            fi
+            if ! docker compose exec -T -u www-data wordpress wp core is-installed > /dev/null 2>&1; then
+              docker compose exec -T -u www-data wordpress wp core install \
+                --url="http://localhost:8080" \
+                --title="Entrega Final" \
+                --admin_user="admin" \
+                --admin_password="ci_admin_password" \
+                --admin_email="ci@example.com" \
+                --skip-email
+            fi
+
+      - run:
+          name: Verificar la comunicación WordPress - MySQL
+          command: bash .github/scripts/verify-communication.sh
+
+      - run:
+          name: Mostrar el estado de los contenedores
+          command: docker compose ps
+
+      - run:
+          name: Guardar logs del entorno
+          command: |
+            mkdir -p artifacts
+            docker compose logs --no-color > artifacts/docker-compose.log || true
+          when: always
+
+      - store_artifacts:
+          path: artifacts
+          destination: logs
+
+      - run:
+          name: Limpiar contenedores, red y volúmenes
+          command: docker compose down -v
+          when: always
+
+  publish-image:
+    executor: maquina-ubuntu
+    environment:
+      MYSQL_DATABASE: wordpress
+      MYSQL_USER: wp_user
+      MYSQL_PASSWORD: ci_password
+      MYSQL_ROOT_PASSWORD: ci_root_password
+      WORDPRESS_PORT: "8080"
+    steps:
+      - checkout
+
+      - run:
+          name: Construir las imágenes que se publicarán
+          command: docker compose build
+          no_output_timeout: 20m
+
+      - run:
+          name: Autenticar en GitHub Container Registry
+          command: |
+            if [ -z "${GHCR_USER:-}" ] || [ -z "${GHCR_TOKEN:-}" ]; then
+              echo "Faltan las variables GHCR_USER y GHCR_TOKEN."
+              echo "Cree un token de GitHub con permiso write:packages y guárdelo en CircleCI."
+              exit 1
+            fi
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+
+      - run:
+          name: Etiquetar y publicar las imágenes
+          command: |
+            OWNER="${GHCR_OWNER:-$GHCR_USER}"
+            SHA="$(echo "$CIRCLE_SHA1" | cut -c1-7)"
+            docker tag entrega-semana3-wordpress:1.0 "ghcr.io/${OWNER}/docker-project-ci-wordpress:${SHA}"
+            docker tag entrega-semana3-wordpress:1.0 "ghcr.io/${OWNER}/docker-project-ci-wordpress:latest"
+            docker tag entrega-semana3-db:1.0 "ghcr.io/${OWNER}/docker-project-ci-db:${SHA}"
+            docker tag entrega-semana3-db:1.0 "ghcr.io/${OWNER}/docker-project-ci-db:latest"
+            docker push "ghcr.io/${OWNER}/docker-project-ci-wordpress:${SHA}"
+            docker push "ghcr.io/${OWNER}/docker-project-ci-wordpress:latest"
+            docker push "ghcr.io/${OWNER}/docker-project-ci-db:${SHA}"
+            docker push "ghcr.io/${OWNER}/docker-project-ci-db:latest"
+
+      - run:
+          name: Resumen de imágenes publicadas
+          command: |
+            OWNER="${GHCR_OWNER:-$GHCR_USER}"
+            echo "Imágenes publicadas en ghcr.io/${OWNER}/"
+            echo "  - docker-project-ci-wordpress:${CIRCLE_SHA1:0:7} y :latest"
+            echo "  - docker-project-ci-db:${CIRCLE_SHA1:0:7} y :latest"
+
+workflows:
+  integracion-continua:
+    jobs:
+      - build-and-test
+      - publish-image:
+          requires:
+            - build-and-test
+          filters:
+            branches:
+              only: main

@@ -89,6 +89,12 @@ Para abrir la prueba de comunicación, ingrese a **Páginas > Prueba de comunica
 │   │   └── ci.yml
 │   └── scripts/
 │       └── verify-communication.sh
+├── .circleci/
+│   └── config.yml
+├── scripts/
+│   ├── etiquetar-versiones.ps1
+│   └── etiquetar-versiones.sh
+├── CHANGELOG.md
 ├── Jenkinsfile
 ├── jenkins/
 │   ├── Dockerfile
@@ -153,6 +159,24 @@ El workflow `.github/workflows/ci.yml` se ejecuta en cada `push` y `pull_request
 
 El check debe quedar en verde en la pestaña **Actions** del repositorio.
 
+## Integración continua en la nube con CircleCI
+
+El archivo `.circleci/config.yml` define un segundo camino de integración continua con dos jobs:
+
+| Job | Función | Condición |
+|---|---|---|
+| `build-and-test` | Valida Compose, construye, levanta, prueba y limpia | Todo push y pull request |
+| `publish-image` | Publica las imágenes de WordPress y MySQL en GHCR | Solo `main`, después de `build-and-test` |
+
+Para activarlo:
+
+1. Conectar el repositorio a CircleCI con la GitHub App.
+2. Configurar `GHCR_USER`, `GHCR_TOKEN` y `GHCR_OWNER` en las variables del proyecto o en un contexto.
+3. Ejecutar el workflow desde `main`.
+4. Verificar los jobs y los paquetes publicados en GitHub Container Registry.
+
+La guía detallada está en [`docs/guia-circleci.md`](docs/guia-circleci.md). No se deben guardar tokens en el repositorio ni en capturas de pantalla.
+
 ## Integración continua con Jenkins (entrega semana 5)
 
 El archivo `Jenkinsfile` define el pipeline con las etapas **Checkout**, **Build** y **Test**, además de un bloque **post**. El job se configura en Jenkins con *Pipeline script from SCM* y se dispara automáticamente con Poll SCM o con un webhook de GitHub.
@@ -165,11 +189,35 @@ docker compose exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
 
 Jenkins queda disponible en <http://localhost:8082>. Las credenciales se guardan en Jenkins con los IDs indicados en [`jenkins/README.md`](jenkins/README.md); no se escriben contraseñas en el código. El pipeline construye `entrega-semana3-wordpress:1.0` y `entrega-semana3-db:1.0`, levanta el compose y ejecuta la prueba de comunicación por el nombre del servicio `db`.
 
-La documentación de la entrega 5 se genera con:
+## Versionado semántico y CHANGELOG
+
+El proyecto usa [Semantic Versioning 2.0.0](https://semver.org/) y mantiene el historial en [`CHANGELOG.md`](CHANGELOG.md) con el formato de [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
+
+| Versión | Hito |
+|---|---|
+| `0.1.0` | Estructura inicial del repositorio |
+| `0.2.0` | Dockerfiles, Compose y documentación inicial |
+| `0.3.0` | Merge del pull request #1 |
+| `1.0.0` | Pipeline de Jenkins e integración continua local |
+| `1.0.1` | Corrección del script de GitHub Actions (`exit code 23`) |
+| `1.1.0` | Merge del pull request #2 |
+| `2.0.0` | Entrega final: CI en la nube, versionado y documentación |
+
+Para crear las etiquetas sobre los commits existentes:
 
 ```powershell
-python tools\generar_documento_semana5.py
+powershell -ExecutionPolicy Bypass -File scripts\etiquetar-versiones.ps1
+git push origin --tags
 ```
+
+En Bash:
+
+```bash
+bash scripts/etiquetar-versiones.sh
+git push origin --tags
+```
+
+El script no modifica archivos: solo crea etiquetas anotadas. La etiqueta `v2.0.0` se crea sobre `HEAD`, por lo que debe ejecutarse después del commit de cierre.
 
 ## Seguridad y GitHub
 
@@ -182,5 +230,7 @@ python tools\generar_documento_semana5.py
 ## Documentación
 
 - Guía paso a paso: [`docs/guia-paso-a-paso.md`](docs/guia-paso-a-paso.md)
+- Guía de CircleCI: [`docs/guia-circleci.md`](docs/guia-circleci.md)
 - Diagrama de arquitectura: [`docs/arquitectura.png`](docs/arquitectura.png)
+- Historial de versiones: [`CHANGELOG.md`](CHANGELOG.md)
 - Repositorio: <https://github.com/Santiago1507/docker-project-CI>
